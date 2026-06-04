@@ -1,0 +1,8 @@
+services:
+  hft-sim:
+    build: .
+    ports:
+      - "9001:9001"
+      - "3000:3000"
+    volumes:
+      - ./out:/app/out

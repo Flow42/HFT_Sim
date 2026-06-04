@@ -1,0 +1,23 @@
+#pragma once
+
+#include "hft/execution.hpp"
+#include "hft/strategy.hpp"
+
+#include <string>
+
+namespace hft {
+
+struct ReplayResult {
+  std::vector<MarketEvent> events;
+  std::vector<Trade> trades;
+  std::vector<StrategyState> strategies;
+  std::int64_t events_per_sec{};
+  std::int64_t decision_latency_ns{};
+  std::int64_t order_latency_ns{};
+  std::string telemetry_json;
+};
+
+[[nodiscard]] ReplayResult replay(std::vector<MarketEvent> events, std::vector<Strategy> strategies,
+                                  ExecutionConfig execution_config);
+
+} // namespace hft
