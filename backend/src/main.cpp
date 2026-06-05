@@ -19,6 +19,6 @@ int main(int argc, char **argv) {
   write_metrics_json("out/metrics.json", metrics_json(result, metrics));
   for (const auto &state : result.strategies) write_fills_csv("out/fills_" + state.name + ".csv", state.fills);
   std::cout << metrics_json(result, metrics) << '\n';
-  if (serve) return serve_ws(9001, std::move(result));
+  if (serve) return serve_ws(9001, input);
   return 0;
 }

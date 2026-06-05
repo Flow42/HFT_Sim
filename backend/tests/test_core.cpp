@@ -6,6 +6,8 @@
 #include "hft/strategy.hpp"
 
 #include <cstdlib>
+#include <algorithm>
+#include <filesystem>
 #include <iostream>
 
 #define REQUIRE(expr) do { if (!(expr)) { std::cerr << "FAIL " << __FILE__ << ':' << __LINE__ << " " #expr "\n"; return 1; } } while (false)
@@ -29,6 +31,28 @@ int main() {
   apply_fill(state, fills[0], parse_price("100.02"));
   REQUIRE(state.inventory == qty_scale);
   REQUIRE(mark_to_market(state, parse_price("100.02")) <= 0);
+
+  const auto binance_path = std::filesystem::exists("data/binance_spot_klines/BTCUSDT-2024-01-01.csv")
+                                ? std::filesystem::path{"data/binance_spot_klines/BTCUSDT-2024-01-01.csv"}
+                                : std::filesystem::path{"../data/binance_spot_klines/BTCUSDT-2024-01-01.csv"};
+  const auto binance = load_events(binance_path);
+  REQUIRE(binance.size() >= 1000);
+  REQUIRE(binance.front().ts == 1704067200000);
+  REQUIRE(binance.front().price > parse_price("40000.00"));
+  REQUIRE(std::is_sorted(binance.begin(), binance.end(), [](const auto &lhs, const auto &rhs) {
+    if (lhs.ts != rhs.ts) return lhs.ts < rhs.ts;
+    return lhs.order_id < rhs.order_id;
+  }));
+
+  const auto synthetic_path = std::filesystem::exists("data/synthetic/events.csv")
+                                  ? std::filesystem::path{"data/synthetic/events.csv"}
+                                  : std::filesystem::path{"../data/synthetic/events.csv"};
+  const auto synthetic_fixture = load_events(synthetic_path);
+  REQUIRE(synthetic_fixture.size() >= 1000);
+  REQUIRE(std::is_sorted(synthetic_fixture.begin(), synthetic_fixture.end(), [](const auto &lhs, const auto &rhs) {
+    if (lhs.ts != rhs.ts) return lhs.ts < rhs.ts;
+    return lhs.order_id < rhs.order_id;
+  }));
 
   const auto events = synthetic_events(50);
   const auto a = replay(events, {MarketMakingStrategy{}, ImbalanceStrategy{}}, ExecutionConfig{});

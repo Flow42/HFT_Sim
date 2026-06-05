@@ -1,13 +1,19 @@
 #include "hft/ws_server.hpp"
 
+#include "hft/data.hpp"
+#include "hft/replay.hpp"
+
 #include <arpa/inet.h>
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <cctype>
+#include <filesystem>
 #include <iostream>
 #include <netinet/in.h>
+#include <optional>
 #include <sstream>
 #include <sys/socket.h>
 #include <thread>
@@ -116,7 +122,101 @@ namespace {
   return std::string(value);
 }
 
-void send_ws_text(int client, std::string_view text) {
+[[nodiscard]] std::string request_target(std::string_view request) {
+  const auto first_space = request.find(' ');
+  if (first_space == std::string_view::npos) return "/";
+  const auto second_space = request.find(' ', first_space + 1);
+  if (second_space == std::string_view::npos) return "/";
+  return std::string(request.substr(first_space + 1, second_space - first_space - 1));
+}
+
+[[nodiscard]] std::string query_value(std::string_view target, std::string_view name) {
+  const auto question = target.find('?');
+  if (question == std::string_view::npos) return {};
+  auto query = target.substr(question + 1);
+  const std::string needle = std::string(name) + "=";
+  while (!query.empty()) {
+    const auto amp = query.find('&');
+    const auto pair = query.substr(0, amp);
+    if (pair.starts_with(needle)) return std::string(pair.substr(needle.size()));
+    if (amp == std::string_view::npos) break;
+    query.remove_prefix(amp + 1);
+  }
+  return {};
+}
+
+[[nodiscard]] std::optional<TimestampNs> query_timestamp(std::string_view target, std::string_view name) {
+  const auto value = query_value(target, name);
+  if (value.empty()) return std::nullopt;
+  try {
+    return static_cast<TimestampNs>(std::stoll(value));
+  } catch (...) {
+    return std::nullopt;
+  }
+}
+
+[[nodiscard]] std::filesystem::path binance_pair_path(std::string_view pair) {
+  if (pair == "ETHUSDT") return "data/binance_spot_klines/ETHUSDT-2024-01-01.csv";
+  return "data/binance_spot_klines/BTCUSDT-2024-01-01.csv";
+}
+
+void apply_time_filter(std::vector<MarketEvent> &events, std::optional<TimestampNs> start,
+                       std::optional<TimestampNs> end) {
+  if (!start && !end) return;
+  events.erase(std::remove_if(events.begin(), events.end(), [start, end](const auto &event) {
+    return (start && event.ts < *start) || (end && event.ts > *end);
+  }), events.end());
+}
+
+void sort_events(std::vector<MarketEvent> &events) {
+  std::stable_sort(events.begin(), events.end(), [](const auto &lhs, const auto &rhs) {
+    if (lhs.ts != rhs.ts) return lhs.ts < rhs.ts;
+    return lhs.order_id < rhs.order_id;
+  });
+}
+
+[[nodiscard]] std::vector<MarketEvent> events_for_dataset(std::string_view dataset,
+                                                          std::string_view pair,
+                                                          std::optional<TimestampNs> start,
+                                                          std::optional<TimestampNs> end,
+                                                          const std::filesystem::path &configured_input) {
+  std::vector<MarketEvent> events;
+  if (dataset == "synthetic-generated") {
+    events = synthetic_events();
+  } else {
+    const auto path = dataset == "synthetic-csv" ? std::filesystem::path{"data/synthetic/events.csv"}
+                    : dataset == "binance-spot-klines" ? binance_pair_path(pair)
+                    : configured_input;
+    events = std::filesystem::exists(path) ? load_events(path) : synthetic_events();
+  }
+  apply_time_filter(events, start, end);
+  sort_events(events);
+  return events;
+}
+
+[[nodiscard]] std::vector<Strategy> strategies_for_algorithm(std::string_view algorithm) {
+  if (algorithm == "market_making") return {MarketMakingStrategy{}};
+  if (algorithm == "order_book_imbalance") return {ImbalanceStrategy{}};
+  return {MarketMakingStrategy{}, ImbalanceStrategy{}};
+}
+
+[[nodiscard]] std::string snapshot_for_request(std::string_view request,
+                                               const std::filesystem::path &configured_input) {
+  const auto target = request_target(request);
+  auto dataset = query_value(target, "dataset");
+  auto pair = query_value(target, "pair");
+  auto algorithm = query_value(target, "strategy");
+  if (dataset.empty()) dataset = "configured";
+  if (pair.empty()) pair = "BTCUSDT";
+  if (algorithm.empty()) algorithm = "all";
+  const auto result = replay(events_for_dataset(dataset, pair, query_timestamp(target, "start"),
+                                                query_timestamp(target, "end"), configured_input),
+                             strategies_for_algorithm(algorithm),
+                             ExecutionConfig{});
+  return result.telemetry_json;
+}
+
+[[nodiscard]] bool send_ws_text(int client, std::string_view text) {
   std::vector<std::uint8_t> frame;
   frame.push_back(0x81);
   if (text.size() < 126) {
@@ -127,12 +227,35 @@ void send_ws_text(int client, std::string_view text) {
     frame.push_back(static_cast<std::uint8_t>(text.size() & 0xffU));
   }
   frame.insert(frame.end(), text.begin(), text.end());
-  ::send(client, frame.data(), frame.size(), 0);
+  return ::send(client, frame.data(), frame.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(frame.size());
+}
+
+void handle_client(int client, const std::filesystem::path &configured_input) {
+  char buffer[2048]{};
+  recv(client, buffer, sizeof(buffer) - 1, 0);
+  const std::string request(buffer);
+  const auto key = header_value(request, "Sec-WebSocket-Key");
+  if (!key.empty()) {
+    const auto accept_key = base64(sha1(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"));
+    std::ostringstream response;
+    response << "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+             << "Sec-WebSocket-Accept: " << accept_key << "\r\n\r\n";
+    const auto text = response.str();
+    ::send(client, text.data(), text.size(), MSG_NOSIGNAL);
+    const auto snapshot = snapshot_for_request(request, configured_input);
+    while (send_ws_text(client, snapshot)) {
+      std::this_thread::sleep_for(std::chrono::seconds(1));
+      char probe{};
+      const auto received = recv(client, &probe, sizeof(probe), MSG_DONTWAIT);
+      if (received == 0 || received > 0) break;
+    }
+  }
+  close(client);
 }
 
 } // namespace
 
-int serve_ws(std::uint16_t port, ReplayResult result) {
+int serve_ws(std::uint16_t port, std::filesystem::path configured_input) {
   const int server = ::socket(AF_INET, SOCK_STREAM, 0);
   if (server < 0) {
     std::cerr << "socket failed\n";
@@ -152,23 +275,7 @@ int serve_ws(std::uint16_t port, ReplayResult result) {
   for (;;) {
     const int client = accept(server, nullptr, nullptr);
     if (client < 0) continue;
-    char buffer[2048]{};
-    recv(client, buffer, sizeof(buffer) - 1, 0);
-    const std::string request(buffer);
-    const auto key = header_value(request, "Sec-WebSocket-Key");
-    if (!key.empty()) {
-      const auto accept_key = base64(sha1(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"));
-      std::ostringstream response;
-      response << "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-               << "Sec-WebSocket-Accept: " << accept_key << "\r\n\r\n";
-      const auto text = response.str();
-      ::send(client, text.data(), text.size(), 0);
-      send_ws_text(client, result.telemetry_json);
-      std::this_thread::sleep_for(std::chrono::milliseconds(250));
-      const std::array<std::uint8_t, 2> close_frame{0x88, 0x00};
-      ::send(client, close_frame.data(), close_frame.size(), 0);
-    }
-    close(client);
+    std::thread([client, configured_input] { handle_client(client, configured_input); }).detach();
   }
 }
 

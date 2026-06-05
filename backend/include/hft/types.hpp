@@ -64,6 +64,7 @@ struct StrategyState {
   std::vector<Signal> signals;
   std::vector<OrderIntent> orders;
   std::vector<Fill> fills;
+  std::vector<Qty> inventory_curve;
   std::vector<std::int64_t> equity_curve;
 };
 

@@ -1,11 +1,10 @@
 #pragma once
 
-#include "hft/replay.hpp"
-
 #include <cstdint>
+#include <filesystem>
 
 namespace hft {
 
-int serve_ws(std::uint16_t port, ReplayResult result);
+int serve_ws(std::uint16_t port, std::filesystem::path configured_input);
 
 } // namespace hft

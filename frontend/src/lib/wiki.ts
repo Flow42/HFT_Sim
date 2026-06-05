@@ -6,9 +6,14 @@ export type WikiTermId =
   | 'order-book'
   | 'bid'
   | 'ask'
+  | 'bid-quote'
+  | 'ask-quote'
+  | 'fill'
   | 'spread'
   | 'mid-price'
   | 'pnl'
+  | 'inventory'
+  | 'liquidity'
   | 'strategy'
   | 'sharpe-ratio'
   | 'fill-ratio'
@@ -101,6 +106,33 @@ const rawWikiTerms: WikiTerm[] = [
       'Asks represent supply. The best ask is the lowest price sellers are currently willing to accept. Market buy orders typically execute against asks.'
   },
   {
+    id: 'bid-quote',
+    term: 'Bid quote',
+    group: 'trading-finance',
+    aliases: ['market maker bid quote'],
+    summary: 'A market maker order to buy, usually posted below the mid price.',
+    explanation:
+      'A bid quote is the buy side of a market maker quote pair. If sellers trade into it, the strategy receives a fill, increases inventory, and pays cash plus fees. Bid quotes are usually placed near the best bid or below the mid price.'
+  },
+  {
+    id: 'ask-quote',
+    term: 'Ask quote',
+    group: 'trading-finance',
+    aliases: ['market maker ask quote'],
+    summary: 'A market maker order to sell, usually posted above the mid price.',
+    explanation:
+      'An ask quote is the sell side of a market maker quote pair. If buyers trade into it, the strategy receives a fill, reduces inventory or goes short, and receives cash minus fees. Ask quotes are usually placed near the best ask or above the mid price.'
+  },
+  {
+    id: 'fill',
+    term: 'Fill',
+    group: 'trading-finance',
+    aliases: ['fills', 'execution fill', 'passive fill'],
+    summary: 'An executed order quantity at a specific price.',
+    explanation:
+      'A fill is the part of an order that actually trades. In this simulator, fills update inventory, cash, fees, and PnL. A passive market making fill happens when later market activity crosses a resting bid quote or ask quote.'
+  },
+  {
     id: 'spread',
     term: 'Spread',
     group: 'trading-finance',
@@ -126,6 +158,24 @@ const rawWikiTerms: WikiTerm[] = [
       'PnL combines realized cash from fills with the mark-to-market value of open inventory. In simulation, the chosen mark price affects unrealized PnL.'
   },
   {
+    id: 'inventory',
+    term: 'Inventory',
+    group: 'trading-finance',
+    aliases: ['position'],
+    summary: 'The current position held by a strategy after its fills.',
+    explanation:
+      'Inventory is the accumulated quantity bought minus the quantity sold. A market making strategy can earn spread while accumulating inventory, so inventory and inventory risk must be watched together with PnL.'
+  },
+  {
+    id: 'liquidity',
+    term: 'Liquidity',
+    group: 'trading-finance',
+    aliases: ['depth', 'book depth', 'visible liquidity'],
+    summary: 'Available quantity resting in the order book at or near current prices.',
+    explanation:
+      'Liquidity describes how much quantity is available to trade without moving price very far. In this dashboard it is visualized as visible bid and ask depth from the reconstructed order book. Higher liquidity usually means larger orders can be absorbed more easily.'
+  },
+  {
     id: 'strategy',
     term: 'Strategy',
     group: 'trading-finance',
@@ -147,7 +197,7 @@ const rawWikiTerms: WikiTerm[] = [
     id: 'fill-ratio',
     term: 'Fill ratio',
     group: 'trading-finance',
-    aliases: ['fills', 'fill activity'],
+    aliases: ['fill activity'],
     summary: 'The share of submitted orders that received fills.',
     explanation:
       'Fill ratio helps diagnose whether a strategy is trading passively without execution, crossing the spread too often, or using prices that are unlikely to trade under the simulator rules.'

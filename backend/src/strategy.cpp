@@ -42,14 +42,16 @@ std::vector<OrderIntent> decide(const Strategy &strategy, TimestampNs ts, const 
     if (!top.bid || !top.ask) return {};
     if constexpr (std::is_same_v<T, MarketMakingStrategy>) {
       const auto mid = top.mid();
-      std::vector<OrderIntent> orders;
-      if (state.inventory < s.config.inventory_limit) {
-        orders.push_back({ts, Side::buy, mid - s.config.half_spread, s.config.quote_qty, s.config.strategy_id});
-      }
-      if (state.inventory > -s.config.inventory_limit) {
-        orders.push_back({ts, Side::sell, mid + s.config.half_spread, s.config.quote_qty, s.config.strategy_id});
-      }
-      return orders;
+      const auto bid = OrderIntent{ts, Side::buy, mid - s.config.half_spread, s.config.quote_qty,
+                                   s.config.strategy_id};
+      const auto ask = OrderIntent{ts, Side::sell, mid + s.config.half_spread, s.config.quote_qty,
+                                   s.config.strategy_id};
+      const bool can_bid = state.inventory < s.config.inventory_limit;
+      const bool can_ask = state.inventory > -s.config.inventory_limit;
+      if (can_bid && can_ask) return {bid, ask};
+      if (can_bid) return {bid};
+      if (can_ask) return {ask};
+      return {};
     } else {
       const auto sig = signals(strategy, ts, book);
       if (sig.empty() || std::abs(sig.front().value) < s.config.threshold) return {};
