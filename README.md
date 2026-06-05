@@ -35,6 +35,14 @@ duckdb out/hft.duckdb -c ".read scripts/duckdb/normalize.sql"
 duckdb out/hft.duckdb -c ".read scripts/duckdb/report.sql"
 ```
 
+## Local frontend
+
+```sh
+pnpm install
+pnpm --filter hft-sim-dashboard run build
+pnpm --filter hft-sim-dashboard run dev
+```
+
 ## Data
 
 The normalized event schema is:

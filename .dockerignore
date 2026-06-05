@@ -4,3 +4,6 @@ out
 node_modules
 frontend/node_modules
 frontend/build
+frontend/.svelte-kit
+.pnpm-store
+frontend/.pnpm-store

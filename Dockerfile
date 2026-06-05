@@ -9,11 +9,13 @@ RUN cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build bui
 RUN ./build/hft_tests
 
 FROM node:24-bookworm AS frontend
-WORKDIR /app/frontend
-COPY frontend/package*.json ./
-RUN npm install
-COPY frontend ./
-RUN npm run build
+WORKDIR /app
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+COPY pnpm-workspace.yaml pnpm-lock.yaml ./
+COPY frontend/package.json frontend/package.json
+RUN corepack enable && corepack prepare pnpm@11.5.1 --activate && pnpm install --filter hft-sim-dashboard --frozen-lockfile
+COPY frontend frontend
+RUN corepack enable && corepack prepare pnpm@11.5.1 --activate && pnpm --filter hft-sim-dashboard run build
 
 FROM ubuntu:25.10
 ENV DEBIAN_FRONTEND=noninteractive
@@ -23,6 +25,7 @@ WORKDIR /app
 COPY --from=backend /app/build/hft_sim /app/hft_sim
 COPY --from=backend /app/build/hft_bench /app/hft_bench
 COPY --from=frontend /app/frontend/build /app/frontend/build
+COPY --from=frontend /app/node_modules /app/node_modules
 COPY --from=frontend /app/frontend/node_modules /app/frontend/node_modules
 COPY --from=frontend /app/frontend/package.json /app/frontend/package.json
 COPY data /app/data
