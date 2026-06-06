@@ -9,12 +9,18 @@ export type WikiTermId =
   | 'bid-quote'
   | 'ask-quote'
   | 'fill'
+  | 'budget'
+  | 'equity'
   | 'spread'
   | 'mid-price'
   | 'pnl'
   | 'inventory'
   | 'liquidity'
   | 'strategy'
+  | 'trader'
+  | 'order-flow-imbalance'
+  | 'volatility'
+  | 'trade-intensity'
   | 'sharpe-ratio'
   | 'fill-ratio'
   | 'inventory-risk'
@@ -133,6 +139,24 @@ const rawWikiTerms: WikiTerm[] = [
       'A fill is the part of an order that actually trades. In this simulator, fills update inventory, cash, fees, and PnL. A passive market making fill happens when later market activity crosses a resting bid quote or ask quote.'
   },
   {
+    id: 'budget',
+    term: 'Budget',
+    group: 'trading-finance',
+    aliases: ['trader budget', 'capital'],
+    summary: 'The starting cash available to a trader account in the simulation.',
+    explanation:
+      'Budget limits which orders a trader can submit. If an algorithm tries to buy more than the available cash or exceed configured exposure limits, the simulator rejects that order before it reaches execution simulation.'
+  },
+  {
+    id: 'equity',
+    term: 'Equity',
+    group: 'trading-finance',
+    aliases: ['account equity', 'ending equity'],
+    summary: 'The marked value of trader cash plus open inventory.',
+    explanation:
+      'Equity is cash plus the mark-to-market value of inventory. Benchmarks compare ending equity with the starting budget to calculate PnL and return.'
+  },
+  {
     id: 'spread',
     term: 'Spread',
     group: 'trading-finance',
@@ -176,6 +200,32 @@ const rawWikiTerms: WikiTerm[] = [
       'Liquidity describes how much quantity is available to trade without moving price very far. In this dashboard it is visualized as visible bid and ask depth from the reconstructed order book. Higher liquidity usually means larger orders can be absorbed more easily.'
   },
   {
+    id: 'order-flow-imbalance',
+    term: 'Order-flow imbalance',
+    group: 'trading-finance',
+    aliases: ['imbalance'],
+    summary: 'A measure of whether recent trading pressure is stronger on the buy or sell side.',
+    explanation:
+      'Order-flow imbalance compares buy pressure with sell pressure. Positive values indicate stronger buyer pressure; negative values indicate stronger seller pressure. HFT strategies often use it as a short-horizon signal for adverse selection or price pressure.'
+  },
+  {
+    id: 'volatility',
+    term: 'Volatility',
+    group: 'trading-finance',
+    summary: 'How strongly prices are moving over a time window.',
+    explanation:
+      'Volatility estimates the size of recent price changes. Higher volatility usually means wider spreads, higher inventory risk, and more uncertainty around fills and mark-to-market PnL.'
+  },
+  {
+    id: 'trade-intensity',
+    term: 'Trade intensity',
+    group: 'trading-finance',
+    aliases: ['activity'],
+    summary: 'How active simulated trading flow is at a timestamp.',
+    explanation:
+      'Trade intensity is a compact activity score for the simulated exchange. Higher values mean other simulated traders are more active, which can increase fills, price movement, and short-term latency-sensitive opportunities.'
+  },
+  {
     id: 'strategy',
     term: 'Strategy',
     group: 'trading-finance',
@@ -183,6 +233,15 @@ const rawWikiTerms: WikiTerm[] = [
     summary: 'A deterministic decision rule that turns market state into orders or signals.',
     explanation:
       'Strategies in this project include market making and order book imbalance. They read replayed book state and emit simulated order intents without connecting to a real broker or exchange.'
+  },
+  {
+    id: 'trader',
+    term: 'Trader',
+    group: 'trading-finance',
+    aliases: ['trader account'],
+    summary: 'The simulated owner of capital who selects algorithms and receives fills.',
+    explanation:
+      'A trader account provides the budget and risk limits for one or more strategies. Strategies generate orders, the simulated exchange produces fills, and benchmark results are reported as changes to the trader account equity.'
   },
   {
     id: 'sharpe-ratio',

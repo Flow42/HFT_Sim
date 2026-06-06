@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -56,11 +57,21 @@ struct Signal {
   bool predicts_up{};
 };
 
+struct TraderConfig {
+  std::string name{"research_trader"};
+  std::int64_t starting_cash{100'000 * price_scale};
+  bool allow_short{true};
+  Qty max_position{20 * qty_scale};
+};
+
 struct StrategyState {
   std::string name;
+  std::string trader_name{"research_trader"};
+  std::int64_t starting_cash{};
   Qty inventory{};
   std::int64_t cash{};
   std::int64_t realized_pnl{};
+  std::size_t rejected_orders{};
   std::vector<Signal> signals;
   std::vector<OrderIntent> orders;
   std::vector<Fill> fills;

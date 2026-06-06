@@ -2,6 +2,7 @@
 
 #include "hft/data.hpp"
 #include "hft/replay.hpp"
+#include "hft/simulation.hpp"
 
 #include <arpa/inet.h>
 #include <algorithm>
@@ -15,6 +16,7 @@
 #include <netinet/in.h>
 #include <optional>
 #include <sstream>
+#include <string>
 #include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
@@ -155,6 +157,49 @@ namespace {
   }
 }
 
+[[nodiscard]] std::optional<Price> query_price(std::string_view target, std::string_view name) {
+  const auto value = query_value(target, name);
+  if (value.empty()) return std::nullopt;
+  try {
+    const auto parsed = parse_price(value);
+    return parsed > 0 ? std::optional<Price>{parsed} : std::nullopt;
+  } catch (...) {
+    return std::nullopt;
+  }
+}
+
+[[nodiscard]] std::optional<std::uint64_t> query_u64(std::string_view target, std::string_view name) {
+  const auto value = query_value(target, name);
+  if (value.empty()) return std::nullopt;
+  try {
+    return static_cast<std::uint64_t>(std::stoull(value));
+  } catch (...) {
+    return std::nullopt;
+  }
+}
+
+[[nodiscard]] std::optional<double> query_double(std::string_view target, std::string_view name) {
+  const auto value = query_value(target, name);
+  if (value.empty()) return std::nullopt;
+  try {
+    return std::stod(value);
+  } catch (...) {
+    return std::nullopt;
+  }
+}
+
+[[nodiscard]] std::vector<std::string> split_list(std::string_view text) {
+  std::vector<std::string> out;
+  while (!text.empty()) {
+    const auto comma = text.find(',');
+    const auto item = text.substr(0, comma);
+    if (!item.empty()) out.emplace_back(item);
+    if (comma == std::string_view::npos) break;
+    text.remove_prefix(comma + 1);
+  }
+  return out;
+}
+
 [[nodiscard]] std::filesystem::path binance_pair_path(std::string_view pair) {
   if (pair == "ETHUSDT") return "data/binance_spot_klines/ETHUSDT-2024-01-01.csv";
   return "data/binance_spot_klines/BTCUSDT-2024-01-01.csv";
@@ -200,19 +245,79 @@ void sort_events(std::vector<MarketEvent> &events) {
   return {MarketMakingStrategy{}, ImbalanceStrategy{}};
 }
 
+[[nodiscard]] Price first_price_or(std::filesystem::path path, Price fallback) {
+  try {
+    const auto events = load_events(path);
+    if (!events.empty()) return events.front().price;
+  } catch (...) {
+  }
+  return fallback;
+}
+
+[[nodiscard]] std::vector<SimAssetConfig> simulation_assets(std::string_view dataset, std::string_view pair,
+                                                           std::string_view requested_assets) {
+  auto symbols = split_list(requested_assets);
+  if (symbols.empty()) {
+    if (dataset == "binance-spot-klines" && pair == "ETHUSDT") symbols.push_back("ETHUSDT");
+    else if (dataset == "binance-spot-klines") symbols.push_back("BTCUSDT");
+    else symbols.push_back("SIM");
+  }
+
+  std::vector<SimAssetConfig> assets;
+  assets.reserve(symbols.size());
+  for (const auto &symbol : symbols) {
+    if (symbol == "ETHUSDT") {
+      assets.push_back({symbol, first_price_or(binance_pair_path("ETHUSDT"), parse_price("2281.87"))});
+    } else if (symbol == "BTCUSDT") {
+      assets.push_back({symbol, first_price_or(binance_pair_path("BTCUSDT"), parse_price("42283.58"))});
+    } else {
+      assets.push_back({symbol, first_price_or("data/synthetic/events.csv", parse_price("100.00"))});
+    }
+  }
+  return assets;
+}
+
+[[nodiscard]] std::string simulation_for_request(std::string_view target) {
+  auto dataset = query_value(target, "dataset");
+  auto pair = query_value(target, "pair");
+  auto algorithm = query_value(target, "strategy");
+  if (dataset.empty()) dataset = "synthetic-csv";
+  if (pair.empty()) pair = "BTCUSDT";
+  if (algorithm.empty() || algorithm == "all") algorithm = "market_making";
+
+  auto config = SimulationConfig{};
+  config.seed = query_u64(target, "seed").value_or(config.seed);
+  config.samples = static_cast<std::size_t>(query_u64(target, "samples").value_or(config.samples));
+  config.samples = std::clamp<std::size_t>(config.samples, 1'000, 25'000);
+  config.strategy = algorithm;
+  config.fee_bps = query_double(target, "fee_bps").value_or(config.fee_bps);
+  config.trader.name = "dashboard_trader";
+  config.trader.starting_cash = query_price(target, "budget").value_or(config.trader.starting_cash);
+  config.assets = simulation_assets(dataset, pair, query_value(target, "assets"));
+
+  const auto result = run_simulation(std::move(config));
+  std::filesystem::create_directories("out");
+  write_trader_events_csv("out/trader_events.csv", result.trader_events);
+  return result.json;
+}
+
 [[nodiscard]] std::string snapshot_for_request(std::string_view request,
                                                const std::filesystem::path &configured_input) {
   const auto target = request_target(request);
+  if (query_value(target, "mode") == "simulation") return simulation_for_request(target);
   auto dataset = query_value(target, "dataset");
   auto pair = query_value(target, "pair");
   auto algorithm = query_value(target, "strategy");
   if (dataset.empty()) dataset = "configured";
   if (pair.empty()) pair = "BTCUSDT";
   if (algorithm.empty()) algorithm = "all";
+  auto trader = TraderConfig{};
+  trader.name = "dashboard_trader";
+  trader.starting_cash = query_price(target, "budget").value_or(trader.starting_cash);
   const auto result = replay(events_for_dataset(dataset, pair, query_timestamp(target, "start"),
                                                 query_timestamp(target, "end"), configured_input),
                              strategies_for_algorithm(algorithm),
-                             ExecutionConfig{});
+                             ExecutionConfig{}, trader);
   return result.telemetry_json;
 }
 
@@ -221,10 +326,15 @@ void sort_events(std::vector<MarketEvent> &events) {
   frame.push_back(0x81);
   if (text.size() < 126) {
     frame.push_back(static_cast<std::uint8_t>(text.size()));
-  } else {
+  } else if (text.size() <= 0xffffU) {
     frame.push_back(126);
     frame.push_back(static_cast<std::uint8_t>((text.size() >> 8U) & 0xffU));
     frame.push_back(static_cast<std::uint8_t>(text.size() & 0xffU));
+  } else {
+    frame.push_back(127);
+    for (int shift = 56; shift >= 0; shift -= 8) {
+      frame.push_back(static_cast<std::uint8_t>((static_cast<std::uint64_t>(text.size()) >> shift) & 0xffU));
+    }
   }
   frame.insert(frame.end(), text.begin(), text.end());
   return ::send(client, frame.data(), frame.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(frame.size());

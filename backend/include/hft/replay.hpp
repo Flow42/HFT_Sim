@@ -17,6 +17,7 @@ struct MarketPoint {
 };
 
 struct ReplayResult {
+  TraderConfig trader;
   std::vector<MarketEvent> events;
   std::vector<Trade> trades;
   std::vector<MarketPoint> market_points;
@@ -28,6 +29,6 @@ struct ReplayResult {
 };
 
 [[nodiscard]] ReplayResult replay(std::vector<MarketEvent> events, std::vector<Strategy> strategies,
-                                  ExecutionConfig execution_config);
+                                  ExecutionConfig execution_config, TraderConfig trader = {});
 
 } // namespace hft

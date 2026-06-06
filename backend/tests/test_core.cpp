@@ -3,6 +3,7 @@
 #include "hft/execution.hpp"
 #include "hft/order_book.hpp"
 #include "hft/replay.hpp"
+#include "hft/simulation.hpp"
 #include "hft/strategy.hpp"
 
 #include <cstdlib>
@@ -59,7 +60,42 @@ int main() {
   const auto b = replay(events, {MarketMakingStrategy{}, ImbalanceStrategy{}}, ExecutionConfig{});
   REQUIRE(a.strategies.size() == b.strategies.size());
   REQUIRE(a.strategies[0].fills.size() == b.strategies[0].fills.size());
-  REQUIRE(!benchmark(a).empty());
-  REQUIRE(metrics_json(a, benchmark(a)).find("events_per_sec") != std::string::npos);
+  const auto deterministic_metrics = benchmark(a);
+  REQUIRE(!deterministic_metrics.empty());
+  for (const auto &metric : deterministic_metrics) REQUIRE(metric.fill_ratio <= 1.0);
+  REQUIRE(metrics_json(a, deterministic_metrics).find("events_per_sec") != std::string::npos);
+
+  const std::vector<MarketEvent> costly_events{
+      {1, EventType::add, Side::buy, parse_price("100.00"), 10 * qty_scale, 1},
+      {2, EventType::add, Side::sell, parse_price("100.02"), qty_scale, 2},
+  };
+  auto constrained = TraderConfig{};
+  constrained.name = "budget_test";
+  constrained.starting_cash = parse_price("1.00");
+  constrained.allow_short = false;
+  const auto constrained_result = replay(costly_events, {ImbalanceStrategy{}}, ExecutionConfig{}, constrained);
+  REQUIRE(constrained_result.strategies[0].orders.empty());
+  REQUIRE(constrained_result.strategies[0].fills.empty());
+  REQUIRE(constrained_result.strategies[0].rejected_orders > 0);
+  const auto constrained_metrics = benchmark(constrained_result);
+  REQUIRE(constrained_metrics[0].trader_name == "budget_test");
+  REQUIRE(constrained_metrics[0].rejected_orders > 0);
+  REQUIRE(metrics_json(constrained_result, constrained_metrics).find("starting_cash") != std::string::npos);
+
+  auto sim_config = SimulationConfig{};
+  sim_config.seed = 123;
+  sim_config.samples = 1'200;
+  sim_config.strategy = "market_making";
+  sim_config.assets = {{"TEST", parse_price("100.00")}};
+  sim_config.trader.starting_cash = parse_price("100000.00");
+  const auto sim_a = run_simulation(sim_config);
+  const auto sim_b = run_simulation(sim_config);
+  REQUIRE(sim_a.states.size() == 1'200);
+  REQUIRE(sim_a.trader_events.size() > 100);
+  REQUIRE(sim_a.states.front().mid == sim_b.states.front().mid);
+  REQUIRE(sim_a.states.back().mid == sim_b.states.back().mid);
+  REQUIRE(sim_a.trader_events.size() == sim_b.trader_events.size());
+  REQUIRE(sim_a.states.front().bid < sim_a.states.front().ask);
+  REQUIRE(sim_a.json.find("\"type\":\"simulation\"") != std::string::npos);
   return 0;
 }

@@ -126,7 +126,7 @@ namespace {
   out << "],\"fills\":[";
   if (state != nullptr) {
     Qty inventory{};
-    std::int64_t cash{};
+    auto cash = state->starting_cash;
     bool first = true;
     const auto fill_start = state->fills.size() > 80 ? state->fills.size() - 80 : 0;
     for (std::size_t i = 0; i < state->fills.size(); ++i) {
@@ -141,7 +141,7 @@ namespace {
       }
       if (i < fill_start) continue;
       const auto mark = fill.price;
-      const auto pnl = cash + (inventory * mark) / qty_scale;
+      const auto pnl = cash + (inventory * mark) / qty_scale - state->starting_cash;
       if (!first) out << ',';
       first = false;
       out << "{\"ts\":" << fill.ts << ",\"side\":" << side_json(fill.side)
@@ -158,7 +158,7 @@ namespace {
       const auto ts = i < result.market_points.size() ? result.market_points[i].ts : static_cast<TimestampNs>(i);
       const auto inventory = i < state->inventory_curve.size() ? state->inventory_curve[i] : state->inventory;
       out << "{\"ts\":" << ts << ",\"inventory\":" << to_double_qty(inventory)
-          << ",\"pnl\":" << to_double_price(state->equity_curve[i]) << '}';
+          << ",\"pnl\":" << to_double_price(state->equity_curve[i] - state->starting_cash) << '}';
     }
   }
   out << "],\"decisions\":[";
@@ -206,21 +206,69 @@ namespace {
   return fills;
 }
 
+[[nodiscard]] std::int64_t order_notional(Price price, Qty qty) {
+  return static_cast<std::int64_t>((price * qty) / qty_scale);
+}
+
+[[nodiscard]] std::int64_t estimated_fee(Price price, Qty qty, const ExecutionConfig &config) {
+  const auto notional = static_cast<double>(price) * static_cast<double>(qty) / static_cast<double>(qty_scale);
+  return static_cast<std::int64_t>(std::llround(notional * config.fee_bps / 10'000.0));
+}
+
+[[nodiscard]] bool within_position_limit(const StrategyState &state, const OrderIntent &intent,
+                                         const TraderConfig &trader) {
+  if (trader.max_position <= 0) return true;
+  const auto next_inventory = intent.side == Side::buy ? state.inventory + intent.qty : state.inventory - intent.qty;
+  const auto abs_inventory = next_inventory < 0 ? -next_inventory : next_inventory;
+  return abs_inventory <= trader.max_position;
+}
+
+[[nodiscard]] bool has_trader_budget(const StrategyState &state, const OrderIntent &intent,
+                                     const ExecutionConfig &execution_config, const TraderConfig &trader) {
+  if (intent.qty <= 0 || !within_position_limit(state, intent, trader)) return false;
+  const auto fee = estimated_fee(intent.price, intent.qty, execution_config);
+  if (intent.side == Side::buy) return state.cash >= order_notional(intent.price, intent.qty) + fee;
+  if (!trader.allow_short && state.inventory < intent.qty) return false;
+  const auto next_inventory = state.inventory - intent.qty;
+  if (next_inventory >= 0 || trader.starting_cash <= 0) return true;
+  const auto short_exposure = order_notional(intent.price, -next_inventory);
+  return short_exposure <= trader.starting_cash;
+}
+
+[[nodiscard]] std::vector<OrderIntent> accepted_orders(StrategyState &state, const std::vector<OrderIntent> &intents,
+                                                       const ExecutionConfig &execution_config,
+                                                       const TraderConfig &trader) {
+  std::vector<OrderIntent> accepted;
+  accepted.reserve(intents.size());
+  for (const auto &intent : intents) {
+    if (has_trader_budget(state, intent, execution_config, trader)) {
+      accepted.push_back(intent);
+    } else {
+      ++state.rejected_orders;
+    }
+  }
+  return accepted;
+}
+
 } // namespace
 
 ReplayResult replay(std::vector<MarketEvent> events, std::vector<Strategy> strategies,
-                    ExecutionConfig execution_config) {
+                    ExecutionConfig execution_config, TraderConfig trader) {
   std::stable_sort(events.begin(), events.end(), [](const auto &lhs, const auto &rhs) {
     if (lhs.ts != rhs.ts) return lhs.ts < rhs.ts;
     return lhs.order_id < rhs.order_id;
   });
 
   ReplayResult result;
+  result.trader = trader;
   result.events = events;
   result.strategies.reserve(strategies.size());
   for (const auto &strategy : strategies) {
     auto state = StrategyState{};
     state.name = strategy_name(strategy);
+    state.trader_name = trader.name;
+    state.starting_cash = trader.starting_cash;
+    state.cash = trader.starting_cash;
     result.strategies.push_back(std::move(state));
   }
 
@@ -257,20 +305,24 @@ ReplayResult replay(std::vector<MarketEvent> events, std::vector<Strategy> strat
     for (std::size_t i = 0; i < strategies.size(); ++i) {
       const auto decision_start = std::chrono::steady_clock::now();
       auto sigs = signals(strategies[i], event.ts, book);
-      auto intents = decide(strategies[i], event.ts, book, result.strategies[i]);
+      auto intents = accepted_orders(result.strategies[i], decide(strategies[i], event.ts, book, result.strategies[i]),
+                                     execution_config, trader);
       const auto decision_end = std::chrono::steady_clock::now();
       decision_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(decision_end - decision_start).count();
       ++decisions;
       result.strategies[i].signals.insert(result.strategies[i].signals.end(), sigs.begin(), sigs.end());
-      active_orders[i] = intents;
+      active_orders[i].clear();
       for (const auto &intent : intents) {
         result.strategies[i].orders.push_back(intent);
         const auto order_start = std::chrono::steady_clock::now();
+        bool immediately_filled = false;
         for (const auto &fill : execution.execute(intent, book)) {
+          immediately_filled = true;
           if (const auto found = by_id.find(fill.strategy_id); found != by_id.end()) {
             apply_fill(result.strategies[found->second], fill, mark);
           }
         }
+        if (!immediately_filled) active_orders[i].push_back(intent);
         const auto order_end = std::chrono::steady_clock::now();
         order_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(order_end - order_start).count();
         ++orders;

@@ -13,6 +13,7 @@ add_library(hft_core
   backend/src/execution.cpp
   backend/src/order_book.cpp
   backend/src/replay.cpp
+  backend/src/simulation.cpp
   backend/src/strategy.cpp
 )
 target_include_directories(hft_core PUBLIC backend/include)
